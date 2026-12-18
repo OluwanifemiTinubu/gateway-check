@@ -1,0 +1,7 @@
+# Copy this file to accounts.txt and fill in your accounts.
+# One account per line: username:password
+# Lines that start with # are ignored.
+
+# Example lines (remove the # and use your real accounts):
+# ace_intern10:your-password-here
+# ace_intern11:another-password-here

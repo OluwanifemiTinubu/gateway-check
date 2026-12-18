@@ -1,0 +1,15 @@
+# Real accounts and passwords. Never commit this file.
+accounts.txt
+accounts*.txt
+!accounts.txt.example
+
+# Saved hint: which accounts were free on the last run.
+.gateway_check_state.json
+
+# Python and editor files.
+__pycache__/
+*.pyc
+.venv/
+
+# Runtime folder made by the editor's "modernize" tool.
+.github/modernize/
