@@ -65,7 +65,7 @@
   <div class="by">Oluwanifemi Oreoluwa Tinubu</div>
 </div>
 <div class="meta">
-  18 December 2026 &nbsp;|&nbsp; Repository: <code>OluwanifemiTinubu/gateway-check</code> (private, branch <code>main</code>) &nbsp;|&nbsp; Status: working tool; second speed round built, safe worker count still to pick
+  18 December 2026 &nbsp;|&nbsp; Repository: <code>OluwanifemiTinubu/gateway-check</code> (private, branch <code>main</code>) &nbsp;|&nbsp; Status: working tool; check-mode question added, Intermediate mode still to test on the real gateway
 </div>
 
 <h2>1. What I wanted</h2>
@@ -198,6 +198,15 @@
   <b>Measured run — normal mode, 3 workers, 0.2s wait:</b> 21 accounts in 6.9s. The results were 3 BUSY, 17 UNCLEAR and 0 FREE.
 </div>
 <p><b>Honest reading:</b> the speed jump in the <code>--keep-first</code> run came mostly from a free account being found almost at once. The 0.2s is one answer, not a full pass. The full pass with 3 workers was fast (6.9s instead of about 40s), but most answers were UNCLEAR, so 3 workers is not safe yet. The next tests are <code>--workers 1</code> and <code>--workers 2</code> in normal mode. Until then I use <code>--workers 1</code> for a real check.</p>
+<h3>The check-mode question</h3>
+<p>I did not want 3 workers to stay the silent default, since it gave UNCLEAR answers on the real gateway. So now, when I run the script without <code>--workers</code>, it asks a quick question on the terminal, like a scanner that offers a quick scan or a thorough scan:</p>
+<table class="avoid">
+  <tr><th style="width:18%">Choice</th><th style="width:14%">Workers</th><th>What it does</th></tr>
+  <tr><td>1. Thorough</td><td>1</td><td>Safest, slowest. This is the default when I just press Enter.</td></tr>
+  <tr><td>2. Intermediate</td><td>2</td><td>Good balance. Still needs a full real test.</td></tr>
+  <tr><td>3. Quick</td><td>3</td><td>Fastest, but some answers may be UNCLEAR. Good for a quick look.</td></tr>
+</table>
+<p>If I give <code>--workers</code>, the question is skipped. If there is no terminal to ask on (for example when another script runs it), it uses 1 worker. A wrong key asks again. I checked it with the mock gateway through a real terminal: choosing 3, choosing 2, pressing Enter, a wrong key, and piped input. I committed this as <code>3e08791</code> and pushed.</p>
 
 <h2>9. Files in my project</h2>
 <table class="avoid">
@@ -217,13 +226,13 @@
   <tr><td><code>f9fa302</code></td><td>18 Dec 2026, 19:46</td><td>Add gateway password availability checker — first version with my efficiency round 1 changes (replaces <code>70d0948</code>).</td></tr>
   <tr><td><code>7c8cf6f</code></td><td>18 Dec 2026, 19:53</td><td>Add elapsed time output and guard against an open session.</td></tr>
   <tr><td><code>2c9aa6c</code></td><td>18 Dec 2026, 20:59</td><td>Add parallel workers and shorter default delay.</td></tr>
+  <tr><td><code>3e08791</code></td><td>18 Dec 2026, 21:20</td><td>Ask for a check mode on the terminal when <code>--workers</code> is not given.</td></tr>
 </table>
 <p class="small">Remote: private GitHub repository <code>OluwanifemiTinubu/gateway-check</code>, branch <code>main</code>. I checked that <code>accounts.txt</code> is ignored by git and not tracked.</p>
 
 <h2>11. My next steps</h2>
 <ol>
-  <li>Real test in normal mode with <code>--workers 1</code> and <code>--workers 2</code>, after logging out. Compare the total time and watch for UNCLEAR lines.</li>
-  <li>Pick the safe worker count from those results (2 or 1) and change the default in the script.</li>
+  <li>Real test in normal mode with Thorough (1 worker) and Intermediate (2 workers), after logging out. Compare the total time and watch for UNCLEAR lines.</li>
   <li>Check if the 0.2s wait is safe when the answers are clear.</li>
   <li>Update the README and this history with the final measured numbers.</li>
 </ol>
