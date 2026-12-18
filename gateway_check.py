@@ -155,6 +155,27 @@ def check_account(session, form, base_url, user, password, timeout, verify, keep
             session.cookies.clear()
 
 
+def ask_workers():
+    """Ask on the terminal how many accounts to try at once. Return 1, 2 or 3."""
+    print("Choose a check mode:")
+    print("  1. Thorough      - 1 account at a time. Safest, slowest.")
+    print("  2. Intermediate  - 2 accounts at a time. Good balance.")
+    print("  3. Quick         - 3 accounts at a time. Fastest, but some answers may be unclear.")
+    while True:
+        try:
+            answer = input("Pick 1, 2 or 3 [1]: ").strip()
+        except EOFError:
+            print()
+            return 1
+        if answer in ("", "1"):
+            return 1
+        if answer == "2":
+            return 2
+        if answer == "3":
+            return 3
+        print("Please type 1, 2 or 3.")
+
+
 def load_accounts(path):
     try:
         with open(path, encoding="utf-8") as fh:
@@ -234,8 +255,9 @@ def main():
     parser.add_argument(
         "--workers",
         type=int,
-        default=3,
-        help="number of accounts to try at the same time (default: 3, use 1 for the old safe way)",
+        default=None,
+        help="number of accounts to try at the same time (1, 2 or 3). "
+        "If not given, the script asks on the terminal; 1 is the safe default.",
     )
     parser.add_argument(
         "--timeout",
@@ -269,6 +291,15 @@ def main():
         if any(item[0] in rank for item in ordered):
             accounts = ordered
 
+    if args.workers is None:
+        if sys.stdin.isatty():
+            workers = ask_workers()
+            print()
+        else:
+            workers = 1  # no terminal to ask, so use the safe mode
+    else:
+        workers = args.workers
+
     session = requests.Session()
     try:
         try:
@@ -287,7 +318,7 @@ def main():
             )
 
         total = len(accounts)
-        workers = max(1, min(args.workers, total))
+        workers = max(1, min(workers, total))
         base_delay = max(0.0, args.delay)
         logout_url = urljoin(base_url + "/", "logout")
 

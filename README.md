@@ -26,12 +26,25 @@ Run it on the device that needs the internet:
 python3 gateway_check.py
 ```
 
+When you run it, the script asks for a check mode:
+
+```
+Choose a check mode:
+  1. Thorough      - 1 account at a time. Safest, slowest.
+  2. Intermediate  - 2 accounts at a time. Good balance.
+  3. Quick         - 3 accounts at a time. Fastest, but some answers may be unclear.
+Pick 1, 2 or 3 [1]:
+```
+
+Press Enter for Thorough. In Quick mode the script is fast, but the real
+gateway often gave UNCLEAR answers with 3 workers, so check the lines by hand.
+
 Options:
 
 | Option | What it does |
 | --- | --- |
 | `--keep-first` | Keep the first free session open on this device and stop |
-| `--workers 3` | Try this many accounts at the same time (default 3; use `1` for the old safe way) |
+| `--workers 1`, `2` or `3` | Try this many accounts at the same time. If you do not give it, the script asks you to pick a mode (default 1, Thorough) |
 | `--delay 0.2` | Wait this many seconds between attempts (default 0.2) |
 | `--insecure` | Skip the gateway's certificate check, if HTTPS gives errors |
 | `--base-url URL` | Use a different gateway address (default `https://gateway.oauife.edu.ng`) |
@@ -43,7 +56,10 @@ Options:
 - Accounts that were free on the last run are tried first.
 - `--keep-first` stops at the first free account, so you do not check the rest.
 - `--workers` tries a few accounts at the same time, so the check is much
-  faster. Start with `--workers 1` to check the normal speed, then try 2.
+  faster. With `--workers 1` the old safe way still works. With 3 workers a
+  full real pass took 6.9s, but 17 of 21 answers were UNCLEAR, so Thorough is
+  the safe choice. If `--workers` is not given and there is no terminal (for
+  example in a script), the script uses 1.
 - In `--keep-first` mode, if another worker found a free account at the same
   time, the script logs that extra session out again. Only the kept one stays open.
 - The script stops if this device already has an open gateway session. Log out
