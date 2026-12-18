@@ -65,7 +65,7 @@
   <div class="by">Oluwanifemi Oreoluwa Tinubu</div>
 </div>
 <div class="meta">
-  18 December 2026 &nbsp;|&nbsp; Repository: <code>OluwanifemiTinubu/gateway-check</code> (private, branch <code>main</code>) &nbsp;|&nbsp; Status: working tool; second speed round in progress
+  18 December 2026 &nbsp;|&nbsp; Repository: <code>OluwanifemiTinubu/gateway-check</code> (private, branch <code>main</code>) &nbsp;|&nbsp; Status: working tool; second speed round built, safe worker count still to pick
 </div>
 
 <h2>1. What I wanted</h2>
@@ -110,8 +110,8 @@
   </tr>
   <tr>
     <td>Efficiency round 2</td>
-    <td><span class="tag plan">PLANNED</span> Parallel checks + 0.2s default wait</td>
-    <td>Not coded yet. Plan: <code>--workers</code> option (default 3) and a smaller default wait. Expected: about 15s for 21 accounts. I still need to test it on the real gateway.</td>
+    <td><span class="tag done">DONE</span> Parallel workers + 0.2s default wait</td>
+    <td>Added <code>--workers</code> (default 3) and a smaller default wait; extra free sessions in <code>--keep-first</code> are logged out again. Mock tests passed. Real test: normal run with 3 workers checked 21 accounts in 6.9s, but 17 answers were UNCLEAR. A safe worker count still needs a real test.</td>
   </tr>
 </table>
 
@@ -175,23 +175,29 @@
 </table>
 <p>Honest reading: the 1s wait is mine to change. The ~1.9s per login is the gateway's own answer time, and I cannot make it shorter from my side. For comparison, the same 15 accounts with <code>--delay 0</code> would take about 29s, and a full 21 accounts about 40s instead of about 63s with the default wait.</p>
 
-<h2>8. My second speed round — planned, not built yet</h2>
-<div class="plan">
-  <b>Idea:</b> check a few accounts at the same time, each with its own session, and use a smaller default wait.
-</div>
+<h2>8. My second speed round — workers and a shorter wait</h2>
+<p>I built the changes I planned. Each worker has its own HTTP session and its own copy of the login form, takes one account at a time, and no two workers take the same account. The default wait is now 0.2s. In <code>--keep-first</code> mode the first worker that finds a free account sets a stop flag and keeps its session; any other worker that finds a free account at the same moment logs its own session out again.</p>
 <table class="avoid">
-  <tr><th style="width:30%">Setting</th><th style="width:20%">Proposed value</th><th>Effect</th></tr>
-  <tr><td>Default wait (<code>--delay</code>)</td><td>0.2s (was 1s)</td><td>Removes most of the pause time. The script still slows down after network errors.</td></tr>
-  <tr><td><code>--workers</code></td><td>3 (new option; 1 = old safe way)</td><td>Checks 3 accounts in parallel. Expected: 21 accounts in about 15s instead of about 40s.</td></tr>
-  <tr><td><code>--keep-first</code> with workers</td><td>same flag</td><td>Stops as soon as the first free account is found. Any other free session opened at the same moment by another worker is logged out, so only one stays open.</td></tr>
+  <tr><th style="width:30%">Change</th><th>Effect</th></tr>
+  <tr><td>Default wait (<code>--delay</code>)</td><td>0.2s (was 1s). The script still slows down after network errors.</td></tr>
+  <tr><td><code>--workers</code></td><td>Default 3. Use <code>--workers 1</code> for the old safe way.</td></tr>
+  <tr><td><code>--keep-first</code> with workers</td><td>Stops at the first free account found. Extra free sessions opened at the same moment are logged out again, so only one stays open.</td></tr>
 </table>
-<p><b>Risks I accept, stated plainly:</b></p>
+<h3>How I checked it</h3>
 <ul>
-  <li>The portal may slow down or block a device that sends several logins at once. I do not know yet.</li>
-  <li>I can only prove a parallel version on the real gateway. On my laptop I am logged in to the portal, so I can only do mock tests there.</li>
-  <li>Two accounts that are both free could open a session at the same moment. In normal mode the script logs out both, so nothing is left open.</li>
+  <li>Mock gateway, normal run with 3 workers: 7 accounts in 1.1s, all 3 free accounts logged out, 0 sessions left open on the mock server.</li>
+  <li>Mock gateway, <code>--keep-first</code> with 3 workers: kept 1 free session and logged out the other 2 extra ones. Workers were staggered by 0.2s at the start.</li>
+  <li>Mock gateway, <code>--workers 1</code>: worked the same as before. The open-session guard still stops the script.</li>
 </ul>
-<p><b>My test plan:</b> build <code>--workers</code> with default 3 and the 0.2s wait, pass the mock tests, then on the real gateway run with <code>--workers 1</code>, then <code>--workers 2</code>, and use 3 or 4 only if every answer stays clear.</p>
+<p>I committed this as <code>2c9aa6c</code> and pushed.</p>
+<h3>My real-gateway results</h3>
+<div class="ok">
+  <b>Measured run — <code>--keep-first</code>:</b> the script found two free accounts at the same moment, kept one open, logged the other one out again, and stopped after 0.2s.
+</div>
+<div class="plan">
+  <b>Measured run — normal mode, 3 workers, 0.2s wait:</b> 21 accounts in 6.9s. The results were 3 BUSY, 17 UNCLEAR and 0 FREE.
+</div>
+<p><b>Honest reading:</b> the speed jump in the <code>--keep-first</code> run came mostly from a free account being found almost at once. The 0.2s is one answer, not a full pass. The full pass with 3 workers was fast (6.9s instead of about 40s), but most answers were UNCLEAR, so 3 workers is not safe yet. The next tests are <code>--workers 1</code> and <code>--workers 2</code> in normal mode. Until then I use <code>--workers 1</code> for a real check.</p>
 
 <h2>9. Files in my project</h2>
 <table class="avoid">
@@ -210,15 +216,16 @@
   <tr><th style="width:14%">Commit</th><th style="width:20%">Date</th><th>Message</th></tr>
   <tr><td><code>f9fa302</code></td><td>18 Dec 2026, 19:46</td><td>Add gateway password availability checker — first version with my efficiency round 1 changes (replaces <code>70d0948</code>).</td></tr>
   <tr><td><code>7c8cf6f</code></td><td>18 Dec 2026, 19:53</td><td>Add elapsed time output and guard against an open session.</td></tr>
+  <tr><td><code>2c9aa6c</code></td><td>18 Dec 2026, 20:59</td><td>Add parallel workers and shorter default delay.</td></tr>
 </table>
 <p class="small">Remote: private GitHub repository <code>OluwanifemiTinubu/gateway-check</code>, branch <code>main</code>. I checked that <code>accounts.txt</code> is ignored by git and not tracked.</p>
 
 <h2>11. My next steps</h2>
 <ol>
-  <li>Add <code>--workers</code> (default 3) and change the default wait to 0.2s, with cleanup of extra free sessions in <code>--keep-first</code> mode.</li>
-  <li>Run the mock tests: order of results, no two workers on one account, logout of extra free sessions, adaptive wait on errors.</li>
-  <li>Real test on INTECU: log out first, run <code>--keep-first --workers 2</code>, compare the printed time with my 42.5s run, then try workers 3 and 4 if results stay clear.</li>
-  <li>Update the README and this history with the measured numbers.</li>
+  <li>Real test in normal mode with <code>--workers 1</code> and <code>--workers 2</code>, after logging out. Compare the total time and watch for UNCLEAR lines.</li>
+  <li>Pick the safe worker count from those results (2 or 1) and change the default in the script.</li>
+  <li>Check if the 0.2s wait is safe when the answers are clear.</li>
+  <li>Update the README and this history with the final measured numbers.</li>
 </ol>
 
 </body>
