@@ -12,7 +12,9 @@ import json
 import os
 import re
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from urllib.parse import urljoin
 
@@ -147,7 +149,10 @@ def check_account(session, form, base_url, user, password, timeout, verify, keep
 
         return result, note
     finally:
-        session.cookies.clear()
+        # When a session is kept open, keep its cookies so the session stays
+        # valid (and so an extra free session can be logged out again).
+        if not keep_if_free:
+            session.cookies.clear()
 
 
 def load_accounts(path):
@@ -223,8 +228,14 @@ def main():
     parser.add_argument(
         "--delay",
         type=float,
-        default=1.0,
-        help="seconds to wait between attempts (default: 1)",
+        default=0.2,
+        help="seconds to wait between attempts (default: 0.2)",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=3,
+        help="number of accounts to try at the same time (default: 3, use 1 for the old safe way)",
     )
     parser.add_argument(
         "--timeout",
@@ -275,84 +286,157 @@ def main():
                 f"Details: {exc}"
             )
 
+        total = len(accounts)
+        workers = max(1, min(args.workers, total))
+        base_delay = max(0.0, args.delay)
+        logout_url = urljoin(base_url + "/", "logout")
+
         print(
-            f"Checking {len(accounts)} account(s) at {base_url}. "
-            f"Wait {args.delay:g}s between attempts."
+            f"Checking {total} account(s) at {base_url}. "
+            f"Wait {base_delay:g}s between attempts, {workers} worker(s)."
         )
         print()
 
         start = time.monotonic()
-        delay = max(0.0, args.delay)
-        free = []
-        for i, (user, password) in enumerate(accounts, 1):
-            if i > 1 and delay > 0:
-                time.sleep(delay)
-            label = f"[{i}/{len(accounts)}] {user}"
+        lock = threading.Lock()
+        out_lock = threading.Lock()
+        stop = threading.Event()
+        cursor = [0]
+        free_items = []  # (index, user)
+        kept = [None]  # user of the kept free session in --keep-first mode
+        kept_at = [start]
+        fatal = [None]
+
+        def say(text):
+            with out_lock:
+                print(text)
+
+        def claim_next():
+            with lock:
+                if stop.is_set() or cursor[0] >= total:
+                    return None
+                i = cursor[0]
+                cursor[0] += 1
+                return i
+
+        def run_worker(worker_id):
+            session = requests.Session()
+            form_local = form
+            delay = base_delay
+            if worker_id and base_delay > 0:
+                time.sleep(base_delay * worker_id)  # stagger the start
             try:
-                status, note = check_account(
-                    session,
-                    form,
-                    base_url,
-                    user,
-                    password,
-                    args.timeout,
-                    verify,
-                    keep_if_free=args.keep_first,
-                )
-                if status == "unknown":
-                    # The page may have changed. Read the form again and retry once.
+                while not stop.is_set():
+                    i = claim_next()
+                    if i is None:
+                        break
+                    user, password = accounts[i]
+                    label = f"[{i + 1}/{total}] {user}"
                     try:
-                        form = fetch_login_form(session, base_url, args.timeout, verify)
-                    except GatewaySessionActive:
-                        raise SystemExit(
-                            "This device now has an open gateway session.\n"
-                            "Log out first, then run the check again so the results are correct:\n"
-                            f"  {base_url}/logout"
+                        status, note = check_account(
+                            session,
+                            form_local,
+                            base_url,
+                            user,
+                            password,
+                            args.timeout,
+                            verify,
+                            keep_if_free=args.keep_first,
                         )
-                    status, note = check_account(
-                        session,
-                        form,
-                        base_url,
-                        user,
-                        password,
-                        args.timeout,
-                        verify,
-                        keep_if_free=args.keep_first,
-                    )
-            except requests.RequestException as exc:
-                status, note = "error", str(exc)
+                        if status == "unknown":
+                            # The page may have changed. Read the form again and retry once.
+                            try:
+                                form_local = fetch_login_form(
+                                    session, base_url, args.timeout, verify
+                                )
+                            except GatewaySessionActive:
+                                if not stop.is_set():
+                                    with lock:
+                                        fatal[0] = "active"
+                                    stop.set()
+                                break
+                            status, note = check_account(
+                                session,
+                                form_local,
+                                base_url,
+                                user,
+                                password,
+                                args.timeout,
+                                verify,
+                                keep_if_free=args.keep_first,
+                            )
+                    except requests.RequestException as exc:
+                        status, note = "error", str(exc)
 
-            if status == "error":
-                # Slow down after a network error so we do not get blocked.
-                delay = min(max(delay * 2, 2.0), 15.0)
-            else:
-                delay = max(0.0, args.delay)
+                    if status == "error":
+                        # Slow down after a network error so we do not get blocked.
+                        delay = min(max(delay * 2, 2.0), 15.0)
+                    else:
+                        delay = base_delay
 
-            if status == "busy":
-                line = "BUSY (session limit reached)"
-            elif status == "invalid":
-                line = "WRONG PASSWORD"
-            elif status == "free":
-                free.append(user)
-                line = "FREE"
-                if args.keep_first:
-                    line += " — session kept open on this device"
-            elif status == "unknown":
-                line = "UNCLEAR — check by hand"
-            else:
-                line = "ERROR"
-            if note:
-                line += f" ({note})"
-            print(f"{label:<28} {line}")
+                    if status == "busy":
+                        line = "BUSY (session limit reached)"
+                    elif status == "invalid":
+                        line = "WRONG PASSWORD"
+                    elif status == "free":
+                        line = "FREE"
+                        if args.keep_first:
+                            with lock:
+                                winner = kept[0] is None
+                                if winner:
+                                    kept[0] = user
+                                    kept_at[0] = time.monotonic()
+                                    stop.set()
+                            if winner:
+                                line += " — session kept open on this device"
+                            else:
+                                # Another worker already kept a free session.
+                                # Log this extra one out so it stays free.
+                                try:
+                                    session.get(logout_url, timeout=args.timeout, verify=verify)
+                                    session.cookies.clear()
+                                    note = "logged out again, another free account was kept"
+                                except requests.RequestException as exc:
+                                    note = f"could not log out: {exc}"
+                        else:
+                            with lock:
+                                free_items.append((i, user))
+                    elif status == "unknown":
+                        line = "UNCLEAR — check by hand"
+                    else:
+                        line = "ERROR"
+                    if note:
+                        line += f" ({note})"
+                    say(f"{label:<28} {line}")
 
-            if args.keep_first and status == "free":
-                save_last_free(sp, [user])
-                elapsed = time.monotonic() - start
-                print()
-                print(f"Stopped at {user} after {elapsed:.1f}s. This device now has an open session.")
-                print(f"Log out when done: {base_url}/logout")
-                return 0
+                    if not stop.is_set() and delay > 0:
+                        time.sleep(delay)
+            finally:
+                session.close()
 
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(run_worker, w) for w in range(workers)]
+            for fut in futures:
+                fut.result()
+
+        if fatal[0] == "active":
+            raise SystemExit(
+                "This device now has an open gateway session.\n"
+                "Log out first, then run the check again so the results are correct:\n"
+                f"  {base_url}/logout"
+            )
+
+        if args.keep_first and kept[0] is not None:
+            user = kept[0]
+            save_last_free(sp, [user])
+            elapsed = kept_at[0] - start
+            print()
+            print(f"Stopped at {user} after {elapsed:.1f}s. This device now has an open session.")
+            print(f"Log out when done: {base_url}/logout")
+            return 0
+
+        free_items.sort()
+        free = [user for _, user in free_items]
         save_last_free(sp, free)
         elapsed = time.monotonic() - start
         print()
@@ -362,7 +446,7 @@ def main():
                 print("The script logged out of each free account, so all sessions stay free.")
         else:
             print("No free account found in this pass.")
-        print(f"Checked {len(accounts)} account(s) in {elapsed:.1f}s ({elapsed / len(accounts):.1f}s each).")
+        print(f"Checked {total} account(s) in {elapsed:.1f}s ({elapsed / total:.1f}s each).")
         return 0 if free else 1
     finally:
         session.close()

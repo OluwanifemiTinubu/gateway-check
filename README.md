@@ -31,7 +31,8 @@ Options:
 | Option | What it does |
 | --- | --- |
 | `--keep-first` | Keep the first free session open on this device and stop |
-| `--delay 1` | Wait this many seconds between attempts (default 1) |
+| `--workers 3` | Try this many accounts at the same time (default 3; use `1` for the old safe way) |
+| `--delay 0.2` | Wait this many seconds between attempts (default 0.2) |
 | `--insecure` | Skip the gateway's certificate check, if HTTPS gives errors |
 | `--base-url URL` | Use a different gateway address (default `https://gateway.oauife.edu.ng`) |
 
@@ -41,6 +42,10 @@ Options:
 - One connection is reused for all attempts.
 - Accounts that were free on the last run are tried first.
 - `--keep-first` stops at the first free account, so you do not check the rest.
+- `--workers` tries a few accounts at the same time, so the check is much
+  faster. Start with `--workers 1` to check the normal speed, then try 2.
+- In `--keep-first` mode, if another worker found a free account at the same
+  time, the script logs that extra session out again. Only the kept one stays open.
 - The script stops if this device already has an open gateway session. Log out
   first, so the results are correct and the logout step does not cut your
   current connection.
