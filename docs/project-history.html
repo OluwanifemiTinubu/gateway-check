@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="author" content="Oluwanifemi Oreoluwa Tinubu">
+<title>Gateway Check — Project History</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: "DejaVu Sans", "Segoe UI", Arial, sans-serif;
+    color: #1c2430; line-height: 1.5; font-size: 10.5pt; margin: 0;
+  }
+  h1 { font-size: 21pt; color: #0f3d5c; margin: 0 0 4px; }
+  h2 {
+    font-size: 14pt; color: #0f3d5c; margin: 22px 0 6px;
+    padding-bottom: 3px; border-bottom: 1.5px solid #cfe0ea;
+  }
+  h3 { font-size: 11.5pt; color: #14506e; margin: 14px 0 4px; }
+  h2, h3 { page-break-after: avoid; }
+  tr { page-break-inside: avoid; }
+  thead { display: table-header-group; }
+  p { margin: 5px 0; }
+  ul, ol { margin: 5px 0 8px; padding-left: 20px; }
+  li { margin: 3px 0; }
+  code {
+    font-family: "DejaVu Sans Mono", Consolas, monospace; font-size: 9.5pt;
+    background: #eef3f6; padding: 1px 4px; border-radius: 3px;
+  }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0 12px; font-size: 9.5pt; }
+  th, td { border: 1px solid #c9d6df; padding: 5px 7px; text-align: left; vertical-align: top; }
+  th { background: #e7eff4; color: #0f3d5c; }
+  tr:nth-child(even) td { background: #f8fbfd; }
+  .banner {
+    background: linear-gradient(135deg, #0f3d5c, #1b6b93);
+    color: #fff; padding: 18px 20px; border-radius: 8px; margin-bottom: 6px;
+  }
+  .banner h1 { color: #fff; }
+  .banner .sub { font-size: 10pt; opacity: .92; }
+  .banner .by { font-size: 10.5pt; margin-top: 8px; font-weight: bold; }
+  .meta { color: #5a6a78; font-size: 9pt; margin: 4px 0 14px; }
+  .ok {
+    background: #eaf7ee; border-left: 4px solid #2e9e57; padding: 8px 12px;
+    border-radius: 0 5px 5px 0; margin: 10px 0;
+  }
+  .plan {
+    background: #eef2fb; border-left: 4px solid #4a63c8; padding: 8px 12px;
+    border-radius: 0 5px 5px 0; margin: 10px 0;
+  }
+  .tag {
+    display: inline-block; background: #14506e; color: #fff; font-size: 8pt;
+    padding: 1px 7px; border-radius: 10px; margin-right: 4px; letter-spacing: .3px;
+  }
+  .tag.done { background: #2e7d54; }
+  .tag.plan { background: #4a63c8; }
+  .small { font-size: 9pt; color: #5a6a78; }
+  .avoid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+
+<div class="banner">
+  <h1>Gateway Check — Project History</h1>
+  <div class="sub">A shared-password checker for the INTECU OAU hotspot gateway</div>
+  <div class="by">Oluwanifemi Oreoluwa Tinubu</div>
+</div>
+<div class="meta">
+  18 December 2026 &nbsp;|&nbsp; Repository: <code>OluwanifemiTinubu/gateway-check</code> (private, branch <code>main</code>) &nbsp;|&nbsp; Status: working tool; second speed round in progress
+</div>
+
+<h2>1. What I wanted</h2>
+<p>The INTECU OAU hotspot gives each account one device session at a time. I share many accounts with a group of people. I needed a tool that:</p>
+<ul>
+  <li>Checks my shared accounts, one at a time, and tells me which account is free right now.</li>
+  <li>Logs in to a free account and keeps that session open on my device when I want internet (<code>--keep-first</code>).</li>
+  <li>Logs out again after a free-account check in normal mode, so no session is held.</li>
+  <li>Keeps my real passwords out of the code, out of git and out of chat.</li>
+</ul>
+
+<h2>2. Safety rules I kept from the start</h2>
+<ul>
+  <li>Real accounts live only in <code>accounts.txt</code>. <code>.gitignore</code> blocks <code>accounts*.txt</code> (except the template <code>accounts.txt.example</code>) and the state file.</li>
+  <li><code>accounts.txt.example</code> holds only commented placeholders, so a copied file has no active accounts until I edit it.</li>
+  <li>The GitHub repository is private. The tracked files are only: <code>.gitignore</code>, <code>README.md</code>, <code>accounts.txt.example</code>, <code>gateway_check.py</code> and <code>docs/</code>.</li>
+  <li>This document contains no passwords and no real usernames.</li>
+</ul>
+
+<h2>3. My steps at a glance</h2>
+<table>
+  <tr><th style="width:16%">When</th><th style="width:30%">Step</th><th>Result</th></tr>
+  <tr>
+    <td>Build 1</td>
+    <td><span class="tag done">DONE</span> First working script</td>
+    <td>One account per attempt, fresh cookie state each time, reads the login form from the page, classifies the gateway reply, logs out after a free account. Mock test passed. I ran it on the real gateway: 21 accounts checked, one free account found.</td>
+  </tr>
+  <tr>
+    <td>Efficiency round 1</td>
+    <td><span class="tag done">DONE</span> Speed changes + git setup</td>
+    <td>Fetch login page once, reuse one HTTP session, 1s default wait, last-free-first order, adaptive wait after errors, one retry on unclear reply. Mock test passed. I created a private repo and pushed.</td>
+  </tr>
+  <tr>
+    <td>Repo cleanup</td>
+    <td><span class="tag done">DONE</span> Tidy first commit</td>
+    <td>I tidied the commit message and force-pushed (<code>70d0948</code> became <code>f9fa302</code>).</td>
+  </tr>
+  <tr>
+    <td>Testing round 2</td>
+    <td><span class="tag done">DONE</span> Timer + open-session guard</td>
+    <td>Script prints total time and stops if the device already has an open gateway session. Mock tests passed. I ran it on the real gateway: 15 accounts in 42.5s, stopped at a free account.</td>
+  </tr>
+  <tr>
+    <td>Efficiency round 2</td>
+    <td><span class="tag plan">PLANNED</span> Parallel checks + 0.2s default wait</td>
+    <td>Not coded yet. Plan: <code>--workers</code> option (default 3) and a smaller default wait. Expected: about 15s for 21 accounts. I still need to test it on the real gateway.</td>
+  </tr>
+</table>
+
+<h2>4. My first build</h2>
+<h3>How it works</h3>
+<ol>
+  <li>It reads my accounts from <code>accounts.txt</code>, one <code>username:password</code> per line (also accepts <code>,</code> or space). <code>#</code> starts a comment.</li>
+  <li>It opens the gateway login page and reads the form: the submit address, the hidden fields, and the username and password field names. Nothing is hard-coded to one page layout.</li>
+  <li>For each account: it clears cookies, posts the login form with that account, then reads the reply text.</li>
+</ol>
+<h3>How it reads the gateway reply</h3>
+<table class="avoid">
+  <tr><th style="width:18%">Label</th><th>Rule</th></tr>
+  <tr><td><b>BUSY</b></td><td>The reply says "no more sessions", "session limit", "already logged in", and similar text.</td></tr>
+  <tr><td><b>WRONG PASSWORD</b></td><td>The reply says "invalid username/password", "authentication failed", "login failed", and similar text.</td></tr>
+  <tr><td><b>FREE</b></td><td>No error text, and either the page says the login worked or the password field is gone.</td></tr>
+  <tr><td><b>UNCLEAR</b></td><td>No error text, but the page still shows the login form. I must check by hand.</td></tr>
+</table>
+<p>In normal mode the script logs out of each free account it finds, so the session is not kept. With <code>--keep-first</code> it stops at the first free account and leaves that session open on my device, so internet works at once.</p>
+<h3>Options in my first build</h3>
+<p><code>accounts</code> (file path), <code>--base-url</code>, <code>--delay</code>, <code>--timeout</code>, <code>--keep-first</code>, <code>--insecure</code>.</p>
+<h3>How I checked it</h3>
+<ul>
+  <li>A mock gateway ran on my local machine. Test accounts produced BUSY, FREE (then logout), and WRONG PASSWORD correctly. <code>--keep-first</code> stopped at the first free account.</li>
+  <li>Real gateway: I ran it and it worked. The terminal showed 21 accounts, with BUSY for taken accounts and one FREE account logged out again.</li>
+</ul>
+
+<h2>5. My first speed pass</h2>
+<p>The first version worked, but it did too much work for every account. I made these changes:</p>
+<table>
+  <tr><th style="width:34%">Change</th><th>Why it is faster</th></tr>
+  <tr><td>Fetch the login page once per run</td><td>The old flow downloaded the login page for every account. The page is the same for all accounts, so one download is enough.</td></tr>
+  <tr><td>Reuse one HTTP session</td><td>The connection and TLS handshake are set up once per run, not once per account. Cookies are still cleared before each attempt, so accounts never share login state.</td></tr>
+  <tr><td>Shorter default wait: 1s</td><td>I cut the fixed pause between accounts to 1 second, and I can set <code>--delay</code> even lower or to 0.</td></tr>
+  <tr><td>Try last run's free accounts first</td><td>The script saves the usernames that were free into <code>.gateway_check_state.json</code> (next to the accounts file, ignored by git). The next run tries them first, so <code>--keep-first</code> often stops after one or two attempts.</td></tr>
+  <tr><td>Adaptive wait after network errors</td><td>If a request fails with a network error, the wait doubles (starting at 2s, up to 15s) so the gateway is not flooded. It returns to the normal wait after a good reply.</td></tr>
+  <tr><td>Refetch the form and retry once on UNCLEAR</td><td>If the page changed, a retry with a fresh form often gives a clear answer instead of a manual check.</td></tr>
+</table>
+<p>All changes passed the mock test: BUSY, FREE + logout, WRONG PASSWORD, <code>--keep-first</code> stopping at the first free account, and the last-free-first order on a second run.</p>
+
+<h2>6. Putting the tool on GitHub</h2>
+<p>I put the tool on GitHub as a private repository and checked that <code>accounts.txt</code> is ignored and not tracked. I then tidied the first commit message (new hash <code>f9fa302</code>) and force-pushed, since it was the only commit on a fresh repository.</p>
+
+<h2>7. Testing round 2 — timer and open-session guard</h2>
+<p>When I went to run a real test, I saw the gateway already had an open session on my laptop ("You are logged in" page). Running the check then would give wrong results, and the logout step would cut my current connection, including my chat. I added two changes:</p>
+<ul>
+  <li><b>Timer output:</b> the script prints the total time and the average per account, for example <code>Checked 21 account(s) in 34.2s (1.6s each)</code>, or <code>Stopped at ... after 42.5s</code> with <code>--keep-first</code>.</li>
+  <li><b>Open-session guard:</b> if the login page has no password field, the script stops with a clear message and the logout link instead of starting. It also stops if this happens during a retry.</li>
+</ul>
+<p>Both changes passed mock tests (normal run, <code>--keep-first</code> run, and a mock that returns the "already logged in" page). I committed them as <code>7c8cf6f</code> and pushed.</p>
+
+<h3>My real-gateway result for this round</h3>
+<div class="ok">
+  <b>Measured run:</b> 15 accounts in 42.5s (about 2.8s per account) with <code>--keep-first</code> and the default 1s wait. The script stopped at a free account and left the session open.
+</div>
+<table class="avoid">
+  <tr><th style="width:52%">Where my 42.5s went</th><th>Time</th></tr>
+  <tr><td>14 waits of 1s between the 15 attempts (set by <code>--delay</code>)</td><td>about 14.0s</td></tr>
+  <tr><td>15 login requests to the gateway (about 1.9s each; gateway answer time)</td><td>about 28.5s</td></tr>
+  <tr><td><b>Total</b></td><td><b>42.5s</b></td></tr>
+</table>
+<p>Honest reading: the 1s wait is mine to change. The ~1.9s per login is the gateway's own answer time, and I cannot make it shorter from my side. For comparison, the same 15 accounts with <code>--delay 0</code> would take about 29s, and a full 21 accounts about 40s instead of about 63s with the default wait.</p>
+
+<h2>8. My second speed round — planned, not built yet</h2>
+<div class="plan">
+  <b>Idea:</b> check a few accounts at the same time, each with its own session, and use a smaller default wait.
+</div>
+<table class="avoid">
+  <tr><th style="width:30%">Setting</th><th style="width:20%">Proposed value</th><th>Effect</th></tr>
+  <tr><td>Default wait (<code>--delay</code>)</td><td>0.2s (was 1s)</td><td>Removes most of the pause time. The script still slows down after network errors.</td></tr>
+  <tr><td><code>--workers</code></td><td>3 (new option; 1 = old safe way)</td><td>Checks 3 accounts in parallel. Expected: 21 accounts in about 15s instead of about 40s.</td></tr>
+  <tr><td><code>--keep-first</code> with workers</td><td>same flag</td><td>Stops as soon as the first free account is found. Any other free session opened at the same moment by another worker is logged out, so only one stays open.</td></tr>
+</table>
+<p><b>Risks I accept, stated plainly:</b></p>
+<ul>
+  <li>The portal may slow down or block a device that sends several logins at once. I do not know yet.</li>
+  <li>I can only prove a parallel version on the real gateway. On my laptop I am logged in to the portal, so I can only do mock tests there.</li>
+  <li>Two accounts that are both free could open a session at the same moment. In normal mode the script logs out both, so nothing is left open.</li>
+</ul>
+<p><b>My test plan:</b> build <code>--workers</code> with default 3 and the 0.2s wait, pass the mock tests, then on the real gateway run with <code>--workers 1</code>, then <code>--workers 2</code>, and use 3 or 4 only if every answer stays clear.</p>
+
+<h2>9. Files in my project</h2>
+<table class="avoid">
+  <tr><th style="width:32%">File</th><th>Purpose</th></tr>
+  <tr><td><code>gateway_check.py</code></td><td>The checker script.</td></tr>
+  <tr><td><code>accounts.txt</code> (not in git)</td><td>My real accounts, one <code>username:password</code> per line.</td></tr>
+  <tr><td><code>accounts.txt.example</code></td><td>Template with commented placeholders.</td></tr>
+  <tr><td><code>README.md</code></td><td>Setup, options table, security and speed notes.</td></tr>
+  <tr><td><code>.gitignore</code></td><td>Blocks <code>accounts*.txt</code> (except the example), the state file, cache and tool folders.</td></tr>
+  <tr><td><code>.gateway_check_state.json</code> (not in git)</td><td>Usernames that were free on the last run, used for last-free-first order.</td></tr>
+  <tr><td><code>docs/</code></td><td>This history document (HTML source and PDF).</td></tr>
+</table>
+
+<h2>10. My git history</h2>
+<table class="avoid">
+  <tr><th style="width:14%">Commit</th><th style="width:20%">Date</th><th>Message</th></tr>
+  <tr><td><code>f9fa302</code></td><td>18 Dec 2026, 19:46</td><td>Add gateway password availability checker — first version with my efficiency round 1 changes (replaces <code>70d0948</code>).</td></tr>
+  <tr><td><code>7c8cf6f</code></td><td>18 Dec 2026, 19:53</td><td>Add elapsed time output and guard against an open session.</td></tr>
+</table>
+<p class="small">Remote: private GitHub repository <code>OluwanifemiTinubu/gateway-check</code>, branch <code>main</code>. I checked that <code>accounts.txt</code> is ignored by git and not tracked.</p>
+
+<h2>11. My next steps</h2>
+<ol>
+  <li>Add <code>--workers</code> (default 3) and change the default wait to 0.2s, with cleanup of extra free sessions in <code>--keep-first</code> mode.</li>
+  <li>Run the mock tests: order of results, no two workers on one account, logout of extra free sessions, adaptive wait on errors.</li>
+  <li>Real test on INTECU: log out first, run <code>--keep-first --workers 2</code>, compare the printed time with my 42.5s run, then try workers 3 and 4 if results stay clear.</li>
+  <li>Update the README and this history with the measured numbers.</li>
+</ol>
+
+</body>
+</html>
