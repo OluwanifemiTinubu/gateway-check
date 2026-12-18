@@ -41,6 +41,9 @@ Options:
 - One connection is reused for all attempts.
 - Accounts that were free on the last run are tried first.
 - `--keep-first` stops at the first free account, so you do not check the rest.
+- The script stops if this device already has an open gateway session. Log out
+  first, so the results are correct and the logout step does not cut your
+  current connection.
 - After a network error the script slows down by itself, then speeds up again.
 
 ## Notes

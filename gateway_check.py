@@ -43,6 +43,10 @@ INVALID_PATTERNS = (
 )
 
 
+class GatewaySessionActive(Exception):
+    """Raised when the device already has an open gateway session."""
+
+
 class LoginPage(HTMLParser):
     """Collect the form action and input fields of the login page."""
 
@@ -92,6 +96,8 @@ def fetch_login_form(session, base_url, timeout, verify):
     page = session.get(login_url, timeout=timeout, verify=verify)
     parser = LoginPage()
     parser.feed(page.text)
+    if not any(kind == "password" for _, _, kind in parser.inputs):
+        raise GatewaySessionActive()
     action = urljoin(page.url, parser.action or "login")
     hidden = {n: v for n, v, kind in parser.inputs if kind == "hidden"}
     user_field, pass_field = pick_fields(parser.inputs)
@@ -256,6 +262,12 @@ def main():
     try:
         try:
             form = fetch_login_form(session, base_url, args.timeout, verify)
+        except GatewaySessionActive:
+            raise SystemExit(
+                "This device already has an open gateway session.\n"
+                "Log out first, then run the check again so the results are correct:\n"
+                f"  {base_url}/logout"
+            )
         except requests.RequestException as exc:
             raise SystemExit(
                 f"Could not reach the gateway at {base_url}.\n"
@@ -269,6 +281,7 @@ def main():
         )
         print()
 
+        start = time.monotonic()
         delay = max(0.0, args.delay)
         free = []
         for i, (user, password) in enumerate(accounts, 1):
@@ -288,7 +301,14 @@ def main():
                 )
                 if status == "unknown":
                     # The page may have changed. Read the form again and retry once.
-                    form = fetch_login_form(session, base_url, args.timeout, verify)
+                    try:
+                        form = fetch_login_form(session, base_url, args.timeout, verify)
+                    except GatewaySessionActive:
+                        raise SystemExit(
+                            "This device now has an open gateway session.\n"
+                            "Log out first, then run the check again so the results are correct:\n"
+                            f"  {base_url}/logout"
+                        )
                     status, note = check_account(
                         session,
                         form,
@@ -327,12 +347,14 @@ def main():
 
             if args.keep_first and status == "free":
                 save_last_free(sp, [user])
+                elapsed = time.monotonic() - start
                 print()
-                print(f"Stopped at {user}. This device now has an open session.")
+                print(f"Stopped at {user} after {elapsed:.1f}s. This device now has an open session.")
                 print(f"Log out when done: {base_url}/logout")
                 return 0
 
         save_last_free(sp, free)
+        elapsed = time.monotonic() - start
         print()
         if free:
             print("Free right now: " + ", ".join(free))
@@ -340,6 +362,7 @@ def main():
                 print("The script logged out of each free account, so all sessions stay free.")
         else:
             print("No free account found in this pass.")
+        print(f"Checked {len(accounts)} account(s) in {elapsed:.1f}s ({elapsed / len(accounts):.1f}s each).")
         return 0 if free else 1
     finally:
         session.close()
