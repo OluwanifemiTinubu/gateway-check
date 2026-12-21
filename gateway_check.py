@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
-"""Check which shared gateway passwords are free right now.
+"""Check which shared passwords work right now on a site from sites.json.
 
-Each account allows one session. This script logs in to each account in turn,
-reads the gateway's answer, and logs out again so the test does not keep a
-session open. Use --keep-first to leave the first free session open on this
-device.
+Each site profile lives in sites.json. Only sites listed there are checked.
+For the OAU gateway each account allows one session, so the script logs in to
+each account in turn, reads the gateway's answer, and logs out again so the
+test does not keep a session open. Use --keep-first to leave the first free
+session open on this device.
 """
 
 import argparse
+import ipaddress
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 try:
     import requests
@@ -26,27 +29,105 @@ except ImportError:
     )
 
 
-BUSY_PATTERNS = (
-    r"no more sessions",
-    r"session limit",
-    r"too many sessions",
-    r"maximum number of sessions",
-    r"already have a session",
-    r"already logged in",
-)
-INVALID_PATTERNS = (
-    r"invalid username",
-    r"invalid user",
-    r"invalid password",
-    r"authentication fail",
-    r"wrong password",
-    r"incorrect password",
-    r"login failed",
-)
+
+class Site:
+    """One site profile from sites.json."""
+
+    def __init__(self, raw, path):
+        if not isinstance(raw, dict):
+            raise SystemExit(f"{path}: each site must be an object.")
+        name = raw.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise SystemExit(f"{path}: a site needs a name.")
+        self.name = name.strip()
+        base_url = raw.get("base_url")
+        if not isinstance(base_url, str) or not base_url.startswith(("http://", "https://")):
+            raise SystemExit(
+                f"{path}: site '{self.name}' needs a base_url that starts with http:// or https://."
+            )
+        kind = raw.get("kind") or "login"
+        if kind not in ("gateway", "login"):
+            raise SystemExit(
+                f"{path}: site '{self.name}' kind must be 'gateway' or 'login'."
+            )
+        self.kind = kind
+        self.description = raw.get("description") or ""
+        self.base_url = base_url.rstrip("/")
+        self.login_path = raw.get("login_path") or "login"
+        self.logout_path = raw.get("logout_path") or "logout"
+        self.user_field = raw.get("user_field") or None
+        self.pass_field = raw.get("pass_field") or None
+        self.busy_patterns = self._patterns(raw, "busy_patterns", path)
+        self.invalid_patterns = self._patterns(raw, "invalid_patterns", path)
+        self.success_patterns = self._patterns(raw, "success_patterns", path)
+        if not self.invalid_patterns:
+            raise SystemExit(
+                f"{path}: site '{self.name}' needs at least one invalid_patterns entry."
+            )
+        if not self.success_patterns:
+            raise SystemExit(
+                f"{path}: site '{self.name}' needs at least one success_patterns entry."
+            )
+
+    def _patterns(self, raw, key, path):
+        value = raw.get(key) or []
+        if not isinstance(value, list):
+            raise SystemExit(f"{path}: site '{self.name}' {key} must be a list.")
+        out = []
+        for pat in value:
+            if not isinstance(pat, str) or not pat:
+                raise SystemExit(
+                    f"{path}: site '{self.name}' {key} must hold text patterns."
+                )
+            try:
+                out.append(re.compile(pat, re.I))
+            except re.error as exc:
+                raise SystemExit(
+                    f"{path}: site '{self.name}' {key} has a bad pattern {pat!r}: {exc}"
+                )
+        return out
+
+
+def load_sites(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        raise SystemExit(
+            f"Site file not found: {path}\n"
+            "Keep sites.json next to this script, or pass --sites-file."
+        )
+    except ValueError as exc:
+        raise SystemExit(f"{path}: not valid JSON: {exc}")
+    raw_sites = data.get("sites") if isinstance(data, dict) else None
+    if not isinstance(raw_sites, list) or not raw_sites:
+        raise SystemExit(f"{path}: expected a 'sites' list with at least one site.")
+    sites = []
+    seen = set()
+    for raw in raw_sites:
+        site = Site(raw, path)
+        if site.name in seen:
+            raise SystemExit(f"{path}: site name '{site.name}' is used twice.")
+        seen.add(site.name)
+        sites.append(site)
+    return sites
+
+
+def find_site(sites, name):
+    if name is None:
+        return sites[0]
+    for site in sites:
+        if site.name == name:
+            return site
+    names = ", ".join(s.name for s in sites)
+    raise SystemExit(
+        f"Site '{name}' is not in sites.json. Known sites: {names}.\n"
+        "Add the site to sites.json before you check it."
+    )
 
 
 class GatewaySessionActive(Exception):
-    """Raised when the device already has an open gateway session."""
+    """Raised when the device already has an open session."""
 
 
 class LoginPage(HTMLParser):
@@ -68,7 +149,7 @@ class LoginPage(HTMLParser):
                 self.inputs.append((name, attrs.get("value", ""), kind))
 
 
-def pick_fields(inputs):
+def pick_fields(inputs, site):
     """Guess the username and password field names from the page inputs."""
     names = [
         n
@@ -77,32 +158,63 @@ def pick_fields(inputs):
     ]
     user = next((n for n in names if re.search(r"user|login|account", n, re.I)), "username")
     password = next((n for n in names if re.search(r"pass", n, re.I)), "password")
-    return user, password
+    return site.user_field or user, site.pass_field or password
 
 
-def classify(text):
-    """Return 'busy', 'invalid', or None from the gateway response text."""
-    low = text.lower()
-    for pat in BUSY_PATTERNS:
-        if re.search(pat, low):
+def classify(text, site):
+    """Return 'busy', 'invalid', or None from the response text."""
+    for pat in site.busy_patterns:
+        if pat.search(text):
             return "busy"
-    for pat in INVALID_PATTERNS:
-        if re.search(pat, low):
+    for pat in site.invalid_patterns:
+        if pat.search(text):
             return "invalid"
     return None
 
 
-def fetch_login_form(session, base_url, timeout, verify):
+def other_scheme(base_url):
+    """Return the same URL with http/https swapped, or None."""
+    if base_url.startswith("https://"):
+        return "http://" + base_url[len("https://"):]
+    if base_url.startswith("http://"):
+        return "https://" + base_url[len("http://"):]
+    return None
+
+
+def rebase(url, base_url):
+    """Keep the path and query of url, but use the scheme and host of base_url.
+
+    The hotspot login page gives full https:// links even when it is opened
+    over http://, and https is often closed before login.
+    """
+    parts = urlsplit(urljoin(base_url + "/", url))
+    path = parts.path or "/"
+    query = f"?{parts.query}" if parts.query else ""
+    return base_url.rstrip("/") + path + query
+
+
+def fetch_login_form(session, base_url, timeout, verify, site):
     """Read the login page once and return what a login post needs."""
-    login_url = urljoin(base_url + "/", "login")
-    page = session.get(login_url, timeout=timeout, verify=verify)
+    login_url = urljoin(base_url + "/", site.login_path)
+    page = session.get(
+        login_url, timeout=timeout, verify=verify, allow_redirects=False
+    )
+    if page.is_redirect:
+        target = page.headers.get("Location", "")
+        if "login" not in target.lower():
+            # The site sends a device that is already logged in away from the login page.
+            raise GatewaySessionActive()
+        page = session.get(
+            rebase(target, base_url), timeout=timeout, verify=verify,
+            allow_redirects=False,
+        )
     parser = LoginPage()
     parser.feed(page.text)
     if not any(kind == "password" for _, _, kind in parser.inputs):
         raise GatewaySessionActive()
-    action = urljoin(page.url, parser.action or "login")
+    action = rebase(urljoin(page.url, parser.action or site.login_path), base_url)
     hidden = {n: v for n, v, kind in parser.inputs if kind == "hidden"}
-    user_field, pass_field = pick_fields(parser.inputs)
+    user_field, pass_field = pick_fields(parser.inputs, site)
     return {
         "action": action,
         "hidden": hidden,
@@ -111,9 +223,9 @@ def fetch_login_form(session, base_url, timeout, verify):
     }
 
 
-def check_account(session, form, base_url, user, password, timeout, verify, keep_if_free):
+def check_account(session, form, base_url, site, user, password, timeout, verify, keep_if_free):
     """Log in with one account, classify the result, and log out again."""
-    logout_url = urljoin(base_url + "/", "logout")
+    logout_url = urljoin(base_url + "/", site.logout_path) if site.logout_path else None
     session.cookies.clear()
     try:
         data = dict(form["hidden"])
@@ -121,26 +233,32 @@ def check_account(session, form, base_url, user, password, timeout, verify, keep
         data[form["pass_field"]] = password
 
         resp = session.post(
-            form["action"], data=data, timeout=timeout, verify=verify, allow_redirects=True
+            form["action"], data=data, timeout=timeout, verify=verify,
+            allow_redirects=False,
         )
+        if resp.is_redirect:
+            target = resp.headers.get("Location")
+            if target:
+                resp = session.get(
+                    rebase(target, base_url), timeout=timeout, verify=verify,
+                    allow_redirects=False,
+                )
         body = resp.text
-        result = classify(body)
+        result = classify(body, site)
         note = ""
 
         if result is None:
             # No error text. Call it free only when the login form is gone
             # or the page says the login worked.
             has_pw_field = bool(re.search(r'type\s*=\s*["\']?password', body, re.I))
-            said_ok = bool(
-                re.search(r"logged in|login successful|successfully logged", body, re.I)
-            )
+            said_ok = any(pat.search(body) for pat in site.success_patterns)
             if said_ok or not has_pw_field:
                 result = "free"
             else:
                 result = "unknown"
-                note = "no clear answer from the gateway"
+                note = "no clear answer from the site"
 
-        if result == "free" and not keep_if_free:
+        if result == "free" and not keep_if_free and logout_url:
             try:
                 session.get(logout_url, timeout=timeout, verify=verify)
                 note = "logged out again"
@@ -207,9 +325,12 @@ def load_accounts(path):
     return accounts
 
 
-def state_path(accounts_path):
+def state_path(accounts_path, site_name="gateway"):
     folder = os.path.dirname(os.path.abspath(accounts_path))
-    return os.path.join(folder, ".gateway_check_state.json")
+    if site_name == "gateway":
+        return os.path.join(folder, ".gateway_check_state.json")
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", site_name)
+    return os.path.join(folder, f".site_check_state_{safe}.json")
 
 
 def load_last_free(path):
@@ -231,253 +352,324 @@ def save_last_free(path, names):
         pass
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description="Check which shared gateway passwords are free right now."
-    )
-    parser.add_argument(
-        "accounts",
-        nargs="?",
-        default="accounts.txt",
-        help="file with username:password lines (default: accounts.txt)",
-    )
-    parser.add_argument(
-        "--base-url",
-        default="https://gateway.oauife.edu.ng",
-        help="gateway address (default: https://gateway.oauife.edu.ng)",
-    )
-    parser.add_argument(
-        "--delay",
-        type=float,
-        default=0.2,
-        help="seconds to wait between attempts (default: 0.2)",
-    )
-    parser.add_argument(
-        "--workers",
-        type=int,
-        default=None,
-        help="number of accounts to try at the same time (1, 2 or 3). "
-        "If not given, the script asks on the terminal; 1 is the safe default.",
-    )
-    parser.add_argument(
-        "--timeout",
-        type=float,
-        default=15.0,
-        help="request timeout in seconds (default: 15)",
-    )
-    parser.add_argument(
-        "--keep-first",
-        action="store_true",
-        help="keep the first free session open on this device and stop",
-    )
-    parser.add_argument(
-        "--insecure",
-        action="store_true",
-        help="do not verify the gateway's TLS certificate",
-    )
-    args = parser.parse_args()
+def install_host_pin(spec, default_host):
+    """Send connections for one host name to a fixed IP address.
 
-    base_url = args.base_url.rstrip("/")
-    verify = not args.insecure
-    accounts = load_accounts(args.accounts)
-
-    # Try accounts that were free on the last run first. A note about it is
-    # in the state file next to the accounts file. Never commits secrets.
-    sp = state_path(args.accounts)
-    last_free = load_last_free(sp)
-    if last_free:
-        rank = {name: i for i, name in enumerate(last_free)}
-        ordered = sorted(accounts, key=lambda item: rank.get(item[0], len(rank)))
-        if any(item[0] in rank for item in ordered):
-            accounts = ordered
-
-    if args.workers is None:
-        if sys.stdin.isatty():
-            workers = ask_workers()
-            print()
-        else:
-            workers = 1  # no terminal to ask, so use the safe mode
+    Use this when DNS for the site fails or times out. The URL, the Host
+    header, and the HTTPS certificate check still use the real site name.
+    spec is "IP" or "HOST=IP". Returns (host, ip).
+    """
+    if "=" in spec:
+        host, ip = spec.split("=", 1)
+        host, ip = host.strip().lower(), ip.strip()
     else:
-        workers = args.workers
+        host, ip = default_host.lower(), spec.strip()
+    if not host:
+        raise SystemExit(
+            "--resolve needs a host name when the base URL has none. "
+            "Use: --resolve HOST=IP"
+        )
+    try:
+        ipaddress.ip_address(ip)
+    except ValueError:
+        raise SystemExit(f"--resolve: '{ip}' is not an IP address.")
+    real_getaddrinfo = socket.getaddrinfo
+
+    def pinned_getaddrinfo(host_arg, *args, **kwargs):
+        if isinstance(host_arg, str) and host_arg.lower() == host:
+            host_arg = ip
+        return real_getaddrinfo(host_arg, *args, **kwargs)
+
+    socket.getaddrinfo = pinned_getaddrinfo
+    return host, ip
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        description="Check which shared passwords work right now on a site from sites.json."
+    )
+    parser.add_argument("accounts", nargs="?", default="accounts.txt")
+    parser.add_argument(
+        "--site", default=None,
+        help="site name from sites.json (default: the first site, the OAU gateway)",
+    )
+    parser.add_argument(
+        "--sites-file", default=None,
+        help="path to the site list (default: sites.json next to this script)",
+    )
+    parser.add_argument(
+        "--base-url", default=None,
+        help="override the site address (for example a local test server)",
+    )
+    parser.add_argument(
+        "--resolve", default=None, metavar="[HOST=]IP",
+        help="connect to this IP for the site host name, and skip DNS (use when DNS fails)",
+    )
+    parser.add_argument("--delay", type=float, default=0.2)
+    parser.add_argument("--workers", type=int, default=None)
+    parser.add_argument("--timeout", type=float, default=15.0)
+    parser.add_argument("--keep-first", action="store_true")
+    parser.add_argument("--insecure", action="store_true")
+    return parser
+
+
+def prioritize_accounts(accounts, accounts_path, site_name="gateway"):
+    last_free = load_last_free(state_path(accounts_path, site_name))
+    if not last_free:
+        return accounts
+    rank = {name: i for i, name in enumerate(last_free)}
+    if not any(item[0] in rank for item in accounts):
+        return accounts
+    return sorted(accounts, key=lambda item: rank.get(item[0], len(rank)))
+
+
+def choose_workers(requested):
+    if requested is not None:
+        return requested
+    if sys.stdin.isatty():
+        workers = ask_workers()
+        print()
+        return workers
+    return 1
+
+
+def fetch_initial_form(session, base_url, timeout, verify, site):
+    """Open the login page, trying the other scheme if the first one fails.
+
+    On the INTECU WiFi, port 80 (http) answers before login, while 443 (https)
+    can time out. No internet connection is needed for this step.
+    Returns (working_base_url, form).
+    """
+    candidates = [base_url]
+    alt = other_scheme(base_url)
+    if alt:
+        candidates.append(alt)
+    last_exc = None
+    for candidate in candidates:
+        try:
+            return candidate, fetch_login_form(session, candidate, timeout, verify, site)
+        except GatewaySessionActive:
+            raise SystemExit(
+                "This device already has an open session.\n"
+                "Log out first, then run the check again so the results are correct:\n"
+                f"  {candidate}/{site.logout_path}"
+            )
+        except requests.RequestException as exc:
+            last_exc = exc
+    tried = " and ".join(candidates)
+    raise SystemExit(
+        f"Could not reach {site.name} at {tried}.\n"
+        "For the OAU gateway: connect to the INTECU WiFi (you do not need to log in) and try again.\n"
+        "The check needs a link to the site; with no network at all it cannot run.\n"
+        f"Details: {last_exc}"
+    )
+
+
+class CheckRunner:
+    def __init__(self, accounts, form, base_url, site, args, verify):
+        self.accounts = accounts
+        self.form = form
+        self.site = site
+        self.base_url = base_url
+        self.args = args
+        self.verify = verify
+        self.total = len(accounts)
+        self.workers = max(1, min(args.workers, self.total))
+        self.base_delay = max(0.0, args.delay)
+        self.logout_url = (
+            urljoin(base_url + "/", site.logout_path) if site.logout_path else None
+        )
+        self.lock = threading.Lock()
+        self.out_lock = threading.Lock()
+        self.stop = threading.Event()
+        self.cursor = 0
+        self.free_items = []
+        self.kept = None
+        self.kept_at = None
+        self.fatal = None
+
+    def ok_label(self):
+        return "FREE" if self.site.kind == "gateway" else "LOGIN WORKS"
+
+    def claim_next(self):
+        with self.lock:
+            if self.stop.is_set() or self.cursor >= self.total:
+                return None
+            index = self.cursor
+            self.cursor += 1
+            return index
+
+    def say(self, text):
+        with self.out_lock:
+            print(text)
+
+    def check_one(self, session, form_local, user, password):
+        try:
+            status, note = check_account(
+                session, form_local, self.base_url, self.site, user, password,
+                self.args.timeout, self.verify,
+                keep_if_free=self.args.keep_first,
+            )
+            if status != "unknown":
+                return status, note, form_local
+            form_local = fetch_login_form(
+                session, self.base_url, self.args.timeout, self.verify, self.site
+            )
+            status, note = check_account(
+                session, form_local, self.base_url, self.site, user, password,
+                self.args.timeout, self.verify,
+                keep_if_free=self.args.keep_first,
+            )
+            return status, note, form_local
+        except GatewaySessionActive:
+            return "active", "", form_local
+        except requests.RequestException as exc:
+            return "error", str(exc), form_local
+
+    def record_free(self, session, index, user):
+        if not self.args.keep_first:
+            with self.lock:
+                self.free_items.append((index, user))
+            return self.ok_label(), None
+
+        with self.lock:
+            winner = self.kept is None
+            if winner:
+                self.kept = user
+                self.kept_at = time.monotonic()
+                self.stop.set()
+        if winner:
+            return f"{self.ok_label()} — session kept open on this device", None
+
+        if not self.logout_url:
+            return self.ok_label(), "no logout path in the site profile"
+        try:
+            session.get(self.logout_url, timeout=self.args.timeout, verify=self.verify)
+            session.cookies.clear()
+            return self.ok_label(), "logged out again, another good account was kept"
+        except requests.RequestException as exc:
+            return self.ok_label(), f"could not log out: {exc}"
+
+    def status_text(self, session, status, note, index, user):
+        if status == "busy":
+            line = "BUSY (session limit reached)"
+        elif status == "invalid":
+            line = "WRONG PASSWORD"
+        elif status == "free":
+            line, note = self.record_free(session, index, user)
+        elif status == "unknown":
+            line = "UNCLEAR — check by hand"
+        elif status == "active":
+            line = "UNCLEAR — check by hand"
+            with self.lock:
+                self.fatal = "active"
+            self.stop.set()
+        else:
+            line = "ERROR"
+        if note:
+            line += f" ({note})"
+        return line
+
+    def run_worker(self, worker_id):
+        session = requests.Session()
+        form_local = self.form
+        delay = self.base_delay
+        if worker_id and self.base_delay > 0:
+            time.sleep(self.base_delay * worker_id)
+        try:
+            while not self.stop.is_set():
+                index = self.claim_next()
+                if index is None:
+                    break
+                user, password = self.accounts[index]
+                status, note, form_local = self.check_one(
+                    session, form_local, user, password
+                )
+                if status == "error":
+                    delay = min(max(delay * 2, 2.0), 15.0)
+                else:
+                    delay = self.base_delay
+                line = self.status_text(session, status, note, index, user)
+                label = f"[{index + 1}/{self.total}] {user}"
+                self.say(f"{label:<28} {line}")
+                if not self.stop.is_set() and delay > 0:
+                    time.sleep(delay)
+        finally:
+            session.close()
+
+    def run(self):
+        with ThreadPoolExecutor(max_workers=self.workers) as pool:
+            futures = [pool.submit(self.run_worker, worker_id)
+                       for worker_id in range(self.workers)]
+            for future in futures:
+                future.result()
+
+
+def main():
+    args = build_parser().parse_args()
+    here = os.path.dirname(os.path.abspath(__file__))
+    sites_file = args.sites_file or os.path.join(here, "sites.json")
+    site = find_site(load_sites(sites_file), args.site)
+    base_url = (args.base_url or site.base_url).rstrip("/")
+    if args.resolve:
+        host = urlsplit(base_url).hostname or ""
+        host, ip = install_host_pin(args.resolve, host)
+        print(f"Using {ip} for {host} (DNS is not used for this name).")
+    verify = not args.insecure
+    accounts = prioritize_accounts(
+        load_accounts(args.accounts), args.accounts, site.name
+    )
+    args.workers = choose_workers(args.workers)
 
     session = requests.Session()
     try:
-        try:
-            form = fetch_login_form(session, base_url, args.timeout, verify)
-        except GatewaySessionActive:
-            raise SystemExit(
-                "This device already has an open gateway session.\n"
-                "Log out first, then run the check again so the results are correct:\n"
-                f"  {base_url}/logout"
-            )
-        except requests.RequestException as exc:
-            raise SystemExit(
-                f"Could not reach the gateway at {base_url}.\n"
-                f"Check that this device is connected to the INTECU WiFi and try again.\n"
-                f"Details: {exc}"
-            )
-
-        total = len(accounts)
-        workers = max(1, min(workers, total))
-        base_delay = max(0.0, args.delay)
-        logout_url = urljoin(base_url + "/", "logout")
-
+        base_url, form = fetch_initial_form(session, base_url, args.timeout, verify, site)
+        runner = CheckRunner(accounts, form, base_url, site, args, verify)
+        print(f"Site: {site.name} ({base_url})")
         print(
-            f"Checking {total} account(s) at {base_url}. "
-            f"Wait {base_delay:g}s between attempts, {workers} worker(s)."
+            f"Checking {runner.total} account(s) at {base_url}. "
+            f"Wait {runner.base_delay:g}s between attempts, {runner.workers} worker(s)."
         )
         print()
 
         start = time.monotonic()
-        lock = threading.Lock()
-        out_lock = threading.Lock()
-        stop = threading.Event()
-        cursor = [0]
-        free_items = []  # (index, user)
-        kept = [None]  # user of the kept free session in --keep-first mode
-        kept_at = [start]
-        fatal = [None]
+        runner.run()
 
-        def say(text):
-            with out_lock:
-                print(text)
-
-        def claim_next():
-            with lock:
-                if stop.is_set() or cursor[0] >= total:
-                    return None
-                i = cursor[0]
-                cursor[0] += 1
-                return i
-
-        def run_worker(worker_id):
-            session = requests.Session()
-            form_local = form
-            delay = base_delay
-            if worker_id and base_delay > 0:
-                time.sleep(base_delay * worker_id)  # stagger the start
-            try:
-                while not stop.is_set():
-                    i = claim_next()
-                    if i is None:
-                        break
-                    user, password = accounts[i]
-                    label = f"[{i + 1}/{total}] {user}"
-                    try:
-                        status, note = check_account(
-                            session,
-                            form_local,
-                            base_url,
-                            user,
-                            password,
-                            args.timeout,
-                            verify,
-                            keep_if_free=args.keep_first,
-                        )
-                        if status == "unknown":
-                            # The page may have changed. Read the form again and retry once.
-                            try:
-                                form_local = fetch_login_form(
-                                    session, base_url, args.timeout, verify
-                                )
-                            except GatewaySessionActive:
-                                if not stop.is_set():
-                                    with lock:
-                                        fatal[0] = "active"
-                                    stop.set()
-                                break
-                            status, note = check_account(
-                                session,
-                                form_local,
-                                base_url,
-                                user,
-                                password,
-                                args.timeout,
-                                verify,
-                                keep_if_free=args.keep_first,
-                            )
-                    except requests.RequestException as exc:
-                        status, note = "error", str(exc)
-
-                    if status == "error":
-                        # Slow down after a network error so we do not get blocked.
-                        delay = min(max(delay * 2, 2.0), 15.0)
-                    else:
-                        delay = base_delay
-
-                    if status == "busy":
-                        line = "BUSY (session limit reached)"
-                    elif status == "invalid":
-                        line = "WRONG PASSWORD"
-                    elif status == "free":
-                        line = "FREE"
-                        if args.keep_first:
-                            with lock:
-                                winner = kept[0] is None
-                                if winner:
-                                    kept[0] = user
-                                    kept_at[0] = time.monotonic()
-                                    stop.set()
-                            if winner:
-                                line += " — session kept open on this device"
-                            else:
-                                # Another worker already kept a free session.
-                                # Log this extra one out so it stays free.
-                                try:
-                                    session.get(logout_url, timeout=args.timeout, verify=verify)
-                                    session.cookies.clear()
-                                    note = "logged out again, another free account was kept"
-                                except requests.RequestException as exc:
-                                    note = f"could not log out: {exc}"
-                        else:
-                            with lock:
-                                free_items.append((i, user))
-                    elif status == "unknown":
-                        line = "UNCLEAR — check by hand"
-                    else:
-                        line = "ERROR"
-                    if note:
-                        line += f" ({note})"
-                    say(f"{label:<28} {line}")
-
-                    if not stop.is_set() and delay > 0:
-                        time.sleep(delay)
-            finally:
-                session.close()
-
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(run_worker, w) for w in range(workers)]
-            for fut in futures:
-                fut.result()
-
-        if fatal[0] == "active":
+        logout_hint = f"  {base_url}/{site.logout_path}" if site.logout_path else ""
+        if runner.fatal == "active":
             raise SystemExit(
-                "This device now has an open gateway session.\n"
+                "This device now has an open session.\n"
                 "Log out first, then run the check again so the results are correct:\n"
-                f"  {base_url}/logout"
+                f"{logout_hint}"
             )
 
-        if args.keep_first and kept[0] is not None:
-            user = kept[0]
-            save_last_free(sp, [user])
-            elapsed = kept_at[0] - start
+        if args.keep_first and runner.kept is not None:
+            save_last_free(state_path(args.accounts, site.name), [runner.kept])
+            elapsed = runner.kept_at - start
             print()
-            print(f"Stopped at {user} after {elapsed:.1f}s. This device now has an open session.")
-            print(f"Log out when done: {base_url}/logout")
+            print(f"Stopped at {runner.kept} after {elapsed:.1f}s. This device now has an open session.")
+            if logout_hint:
+                print(f"Log out when done: {logout_hint.strip()}")
             return 0
 
-        free_items.sort()
-        free = [user for _, user in free_items]
-        save_last_free(sp, free)
+        runner.free_items.sort()
+        free = [user for _, user in runner.free_items]
+        save_last_free(state_path(args.accounts, site.name), free)
         elapsed = time.monotonic() - start
         print()
         if free:
-            print("Free right now: " + ", ".join(free))
-            if not args.keep_first:
-                print("The script logged out of each free account, so all sessions stay free.")
+            if site.kind == "gateway":
+                print("Free right now: " + ", ".join(free))
+                if not args.keep_first:
+                    print("The script logged out of each free account, so all sessions stay free.")
+            else:
+                print("Login works for: " + ", ".join(free))
+                if not args.keep_first and site.logout_path:
+                    print("The script logged out again after each login.")
         else:
-            print("No free account found in this pass.")
-        print(f"Checked {total} account(s) in {elapsed:.1f}s ({elapsed / total:.1f}s each).")
+            print("No account worked in this pass." if site.kind != "gateway"
+                  else "No free account found in this pass.")
+        print(f"Checked {runner.total} account(s) in {elapsed:.1f}s ({elapsed / runner.total:.1f}s each).")
         return 0 if free else 1
     finally:
         session.close()

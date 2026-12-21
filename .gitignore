@@ -3,8 +3,9 @@ accounts.txt
 accounts*.txt
 !accounts.txt.example
 
-# Saved hint: which accounts were free on the last run.
+# Saved hint: which accounts worked on the last run.
 .gateway_check_state.json
+.site_check_state_*.json
 
 # Python and editor files.
 __pycache__/

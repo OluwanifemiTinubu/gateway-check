@@ -1,0 +1,36 @@
+{
+  "sites": [
+    {
+      "name": "gateway",
+      "description": "OAU INTECU hotspot gateway. Each account allows one session, so a login that works means the account is free right now.",
+      "kind": "gateway",
+      "base_url": "https://gateway.oauife.edu.ng",
+      "login_path": "login",
+      "logout_path": "logout",
+      "user_field": null,
+      "pass_field": null,
+      "busy_patterns": [
+        "no more sessions",
+        "session limit",
+        "too many sessions",
+        "maximum number of sessions",
+        "already have a session",
+        "already logged in"
+      ],
+      "invalid_patterns": [
+        "invalid username",
+        "invalid user",
+        "invalid password",
+        "authentication fail",
+        "wrong password",
+        "incorrect password",
+        "login failed"
+      ],
+      "success_patterns": [
+        "logged in",
+        "login successful",
+        "successfully logged"
+      ]
+    }
+  ]
+}
